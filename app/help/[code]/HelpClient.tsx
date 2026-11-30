@@ -35,11 +35,12 @@ export default function HelpClient({ code }: { code: string }) {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const [paidNow, setPaidNow] = useState(0);
+  const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const load = async () => setInfo(await api({ action: "info", shareCode: code }));
 
-   useEffect(() => {
+  useEffect(() => {
     let alive = true;
     api({ action: "info", shareCode: code }).then((d) => {
       if (alive) setInfo(d);
@@ -73,7 +74,9 @@ export default function HelpClient({ code }: { code: string }) {
         <p className="text-4xl">🎉</p>
         <p className="mt-2 text-lg font-bold">La cagnotte est complète</p>
         <p className="mt-2 text-sm text-gray-600">
-          Merci ! {owner} a déjà tout ce qu&apos;il faut pour {info.title}.
+          {step === "success"
+            ? `Merci ! Ton don de ${F(paidNow)} a complété la cagnotte de ${owner}.`
+            : `Merci ! ${owner} a déjà tout ce qu'il faut pour ${info.title}.`}
         </p>
       </div>
     );
@@ -99,16 +102,17 @@ export default function HelpClient({ code }: { code: string }) {
     if (!amountOk) return setMsg(`Le montant doit être entre ${F(min)} et ${F(reste)}.`);
 
     setBusy(true);
+    setPaidNow(amount);
+    setStep("waiting");
     const d = await api({ action: "pay", purchaseId: info.purchaseId, amount, name, phone, network });
     if (d.error || !d.transactionId) {
       setBusy(false);
+      setStep("form");
       const e = String(d.error || "");
       setMsg(e && e.length < 120 ? e : "Paiement impossible, réessaie dans un instant.");
       return;
     }
 
-    setPaidNow(amount);
-    setStep("waiting");
     const start = Date.now();
     timer.current = setInterval(async () => {
       const s = await api({ action: "status", transactionId: d.transactionId });
@@ -119,7 +123,11 @@ export default function HelpClient({ code }: { code: string }) {
         load();
       } else if (s.status === "declined" || s.status === "canceled") {
         stop();
-        setMsg(s.status === "canceled" ? "Tu as annulé le paiement." : "Le paiement a été refusé.");
+        setMsg(
+          s.status === "canceled"
+            ? "Le paiement n'a pas abouti (code incorrect, solde insuffisant ou demande expirée)."
+            : "Le paiement a été refusé par l'opérateur.",
+        );
         setStep("failed");
         setBusy(false);
       } else if (Date.now() - start > 120000) {
@@ -129,6 +137,22 @@ export default function HelpClient({ code }: { code: string }) {
         setBusy(false);
       }
     }, 4000);
+  };
+
+  const share = async () => {
+    const url = typeof window !== "undefined" ? window.location.href : "";
+    const text = `🙏 Aide ${owner} à acheter ${info.title}.\nIl reste ${F(reste)} à compléter.\nTu peux donner avec MTN ou Moov, sans installer l'application :`;
+    try {
+      if (typeof navigator !== "undefined" && navigator.share) {
+        await navigator.share({ text, url });
+        return;
+      }
+      await navigator.clipboard.writeText(`${text}\n${url}`);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      /* l'utilisateur a fermé le partage */
+    }
   };
 
   const input = "w-full rounded-xl border border-gray-300 px-3 py-3 text-base outline-none focus:border-brand";
@@ -161,6 +185,13 @@ export default function HelpClient({ code }: { code: string }) {
           <p className="mt-1 text-sm text-gray-700">
             {F(paidNow)} ajoutés à la cagnotte de {owner}.
           </p>
+          <button
+            type="button"
+            onClick={share}
+            className="mt-4 w-full rounded-xl border border-green-600 bg-white py-3 text-sm font-bold text-green-700"
+          >
+            {copied ? "Lien copié ✓" : "Partager à d'autres amis"}
+          </button>
         </div>
       )}
 
@@ -213,27 +244,49 @@ export default function HelpClient({ code }: { code: string }) {
           <div>
             <p className="mb-2 text-sm font-bold">Ton réseau Mobile Money</p>
             <div className="grid grid-cols-2 gap-2">
-              {(["mtn", "moov"] as const).map((n) => (
-                <button
-                  key={n}
-                  type="button"
-                  onClick={() => setNetwork(n)}
-                  className={`rounded-xl border py-3 text-sm font-bold ${network === n ? "border-brand bg-brand-softer text-brand" : "border-gray-300"}`}
-                >
-                  {n === "mtn" ? "MTN MoMo" : "Moov Money"}
-                </button>
-              ))}
+              {(["mtn", "moov"] as const).map((n) => {
+                const on = network === n;
+                const mtn = n === "mtn";
+                return (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => setNetwork(n)}
+                    className="flex items-center justify-center gap-2 rounded-xl border-2 py-3 text-sm font-bold transition"
+                    style={{
+                      backgroundColor: on ? (mtn ? "#FFCC00" : "#0052CC") : "#F8FAFB",
+                      borderColor: on ? (mtn ? "#EAB308" : "#0052CC") : "#E2E8F0",
+                      color: on ? (mtn ? "#000" : "#fff") : "#64748B",
+                    }}
+                  >
+                    <span
+                      className="inline-block h-2.5 w-2.5 rounded-full"
+                      style={{
+                        backgroundColor: on ? (mtn ? "#000" : "#fff") : mtn ? "#FFCC00" : "#0052CC",
+                      }}
+                    />
+                    {mtn ? "MTN MoMo" : "Moov Money"}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
           <input
             className={input}
             inputMode="tel"
+            autoComplete="tel"
             placeholder="Ton numéro (ex : 97XXXXXX)"
             value={phone}
             onChange={(e) => setPhone(e.target.value)}
           />
-          <input className={input} placeholder="Ton nom" value={name} onChange={(e) => setName(e.target.value)} />
+          <input
+            className={input}
+            autoComplete="name"
+            placeholder="Ton nom"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
 
           {msg && step === "form" && <p className="text-sm font-bold text-red-600">{msg}</p>}
 
