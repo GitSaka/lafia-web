@@ -63,6 +63,20 @@ export async function sendPromo(input: {
   const tokens = await loadTokens(target, adminId);
   if (tokens.length === 0) return { total: 0, ok: 0, failed: 0, removed: 0 };
 
+
+    // Photo du produit : sa première image, si on a un identifiant
+    let image: string | undefined;
+    if (productId) {
+        const { data: prod } = await createSupabaseAdmin()
+        .from("Product")
+        .select("images")
+        .eq("id", productId)
+        .maybeSingle();
+        if (!prod) return { error: "Produit introuvable : vérifie l'identifiant." };
+        const first = prod.images?.[0];
+        if (typeof first === "string" && first.startsWith("https://")) image = first;
+    }
+
   let ok = 0;
   let failed = 0;
   const dead: string[] = [];
