@@ -1,6 +1,7 @@
 "use server";
 
 import { createSupabaseAdmin, getAdminUserId } from "@/lib/supabase-server";
+import { revalidatePath } from "next/cache";
 
 type Target = "me" | "all";
 type ExpoTicket = {
@@ -61,22 +62,32 @@ export async function sendPromo(input: {
   if (body.length > 180) return { error: "Message trop long (180 caractères maximum)." };
 
   const tokens = await loadTokens(target, adminId);
-   if (tokens.length === 0)
+  if (tokens.length === 0)
     return { total: 0, ok: 0, failed: 0, removed: 0, hasImage: false };
 
+  const sb = createSupabaseAdmin();
 
-    // Photo du produit : sa première image, si on a un identifiant
-    let image: string | undefined;
-    if (productId) {
-        const { data: prod } = await createSupabaseAdmin()
-        .from("Product")
-        .select("images")
-        .eq("id", productId)
-        .maybeSingle();
-        if (!prod) return { error: "Produit introuvable : vérifie l'identifiant." };
-        const first = prod.images?.[0];
-        if (typeof first === "string" && first.startsWith("https://")) image = first;
-    }
+  // Photo du produit : sa première image, si on a un identifiant
+  let image: string | undefined;
+  if (productId) {
+    const { data: prod } = await sb
+      .from("Product")
+      .select("images")
+      .eq("id", productId)
+      .maybeSingle();
+    if (!prod) return { error: "Produit introuvable : vérifie l'identifiant." };
+    const first = prod.images?.[0];
+    if (typeof first === "string" && first.startsWith("https://")) image = first;
+  }
+
+  // Une ligne "campagne" par envoi : sert à compter les clics
+  const { data: campaign, error: campErr } = await sb
+    .from("NotificationCampaign")
+    .insert({ title, body, productId: productId ?? null, target, sentCount: 0 })
+    .select("id")
+    .single();
+  if (campErr || !campaign) return { error: "Impossible de créer la campagne." };
+  const campaignId: string = campaign.id;
 
   let ok = 0;
   let failed = 0;
@@ -90,8 +101,8 @@ export async function sendPromo(input: {
       title,
       body,
       channelId: "promos",
-    ...(image ? { richContent: { image } } : {}),
-      data: { type: "promo", ...(productId ? { productId } : {}) },
+      ...(image ? { richContent: { image } } : {}),
+      data: { type: "promo", campaignId, ...(productId ? { productId } : {}) },
     }));
 
     try {
@@ -104,7 +115,7 @@ export async function sendPromo(input: {
         body: JSON.stringify(messages),
       });
       const json = await res.json();
-            const tickets: ExpoTicket[] = Array.isArray(json?.data)
+      const tickets: ExpoTicket[] = Array.isArray(json?.data)
         ? (json.data as ExpoTicket[])
         : [];
       if (tickets.length === 0) {
@@ -124,14 +135,14 @@ export async function sendPromo(input: {
     }
   }
 
+  await sb.from("NotificationCampaign").update({ sentCount: ok }).eq("id", campaignId);
+  revalidatePath("/admin/notifications");
+
   let removed = 0;
   if (dead.length > 0) {
-    const { error } = await createSupabaseAdmin()
-      .from("PushToken")
-      .delete()
-      .in("token", dead);
+    const { error } = await sb.from("PushToken").delete().in("token", dead);
     if (!error) removed = dead.length;
   }
 
-    return { total: tokens.length, ok, failed, removed, hasImage: !!image };
+  return { total: tokens.length, ok, failed, removed, hasImage: !!image };
 }
