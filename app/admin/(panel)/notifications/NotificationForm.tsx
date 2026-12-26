@@ -28,8 +28,8 @@ export default function NotificationForm() {
           setMsg(r.error);
           return;
         }
-        setMsg(
-          `Terminé : ${r.ok} accepté(s) par Expo, ${r.failed} échec(s), ${r.removed} jeton(s) périmé(s) retiré(s).`,
+                setMsg(
+          `Terminé : ${r.ok} accepté(s) par Expo, ${r.failed} échec(s), ${r.removed} jeton(s) périmé(s) retiré(s). Photo : ${r.hasImage ? "trouvée" : "non"}.`,
         );
       } catch {
         setMsg("Une erreur est survenue. Réessaie.");

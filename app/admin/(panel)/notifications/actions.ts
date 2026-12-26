@@ -46,7 +46,7 @@ export async function sendPromo(input: {
   productId?: string;
 }): Promise<
   | { error: string }
-  | { total: number; ok: number; failed: number; removed: number }
+  | { total: number; ok: number; failed: number; removed: number; hasImage: boolean }
 > {
   const adminId = await getAdminUserId();
   if (!adminId) throw new Error("Non autorisé");
@@ -61,7 +61,8 @@ export async function sendPromo(input: {
   if (body.length > 180) return { error: "Message trop long (180 caractères maximum)." };
 
   const tokens = await loadTokens(target, adminId);
-  if (tokens.length === 0) return { total: 0, ok: 0, failed: 0, removed: 0 };
+   if (tokens.length === 0)
+    return { total: 0, ok: 0, failed: 0, removed: 0, hasImage: false };
 
 
     // Photo du produit : sa première image, si on a un identifiant
@@ -89,6 +90,7 @@ export async function sendPromo(input: {
       title,
       body,
       channelId: "promos",
+    ...(image ? { richContent: { image } } : {}),
       data: { type: "promo", ...(productId ? { productId } : {}) },
     }));
 
@@ -131,5 +133,5 @@ export async function sendPromo(input: {
     if (!error) removed = dead.length;
   }
 
-  return { total: tokens.length, ok, failed, removed };
+    return { total: tokens.length, ok, failed, removed, hasImage: !!image };
 }
