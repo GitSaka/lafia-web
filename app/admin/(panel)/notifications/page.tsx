@@ -10,21 +10,43 @@ type Campaign = {
   clicks: { count: number }[] | null;
 };
 
+// Texte lisible pour la colonne "Pour"
+function targetLabel(t: string) {
+  if (t === "all") return "Tout le Bénin";
+  if (t === "me") return "Moi (test)";
+  if (t.startsWith("radius:")) return `Rayon ${t.slice(7)}`;
+  if (t.startsWith("city:")) return `Ville : ${t.slice(5)}`;
+  return t;
+}
+
 export default async function NotificationsPage() {
-  const { data } = await createSupabaseAdmin()
-    .from("NotificationCampaign")
-    .select("id, title, target, sentCount, createdAt, clicks:NotificationClick(count)")
-    .order("createdAt", { ascending: false })
-    .limit(20);
+  const sb = createSupabaseAdmin();
+
+  const [{ data }, { data: cityRows }] = await Promise.all([
+    sb
+      .from("NotificationCampaign")
+      .select("id, title, target, sentCount, createdAt, clicks:NotificationClick(count)")
+      .order("createdAt", { ascending: false })
+      .limit(20),
+    sb
+      .from("City")
+      .select("id, name")
+      .not("latitude", "is", null)
+      .not("longitude", "is", null)
+      .order("name", { ascending: true }),
+  ]);
+
   const rows = (data ?? []) as unknown as Campaign[];
+  const cities = (cityRows ?? []) as { id: string; name: string }[];
 
   return (
-    <div className="max-w-3xl">
+    <div className="max-w-5xl">
       <h1 className="mb-1 text-2xl font-extrabold">Notifications</h1>
       <p className="mb-5 text-sm text-gray-600">
         Envoie une promotion aux téléphones qui ont activé les notifications. Teste d abord sur « Moi seulement ».
       </p>
-      <NotificationForm />
+
+      <NotificationForm cities={cities} />
 
       <h2 className="mb-3 mt-8 text-lg font-extrabold">Derniers envois</h2>
       <div className="overflow-x-auto rounded-2xl border border-gray-200 bg-white">
@@ -54,7 +76,7 @@ export default async function NotificationsPage() {
                 <tr key={c.id} className="border-t border-gray-100">
                   <td className="px-4 py-3">{new Date(c.createdAt).toLocaleString("fr-FR")}</td>
                   <td className="px-4 py-3 font-bold">{c.title}</td>
-                  <td className="px-4 py-3">{c.target === "all" ? "Tous" : "Moi"}</td>
+                  <td className="px-4 py-3">{targetLabel(c.target)}</td>
                   <td className="px-4 py-3">{c.sentCount}</td>
                   <td className="px-4 py-3">{clicks}</td>
                   <td className="px-4 py-3">{rate}</td>

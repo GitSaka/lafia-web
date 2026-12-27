@@ -3,29 +3,73 @@
 import { createSupabaseAdmin, getAdminUserId } from "@/lib/supabase-server";
 import { revalidatePath } from "next/cache";
 
-type Target = "me" | "all";
+// Qui reçoit la notification
+export type Audience =
+  | { kind: "me" }
+  | { kind: "all" }
+  | { kind: "radius"; km: number }
+  | { kind: "city"; cityId: string };
+
 type ExpoTicket = {
   status?: "ok" | "error";
   details?: { error?: string };
 };
 
-// Lit les jetons (par pages de 1000, car Supabase limite chaque lecture)
-async function loadTokens(target: Target, adminId: string): Promise<string[]> {
+type UserPos = { id: string; latitude: number; longitude: number };
+type CityPos = { id: string; name: string; latitude: number; longitude: number };
+type Resolved = { tokens: string[]; label: string } | { error: string };
+
+// Un client appartient à la ville la plus proche, mais pas au-delà de cette distance
+const MAX_CITY_KM = 30;
+
+// Distance en km entre deux points GPS (formule de Haversine)
+function distanceKm(lat1: number, lng1: number, lat2: number, lng2: number) {
+  const R = 6371;
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(a));
+}
+
+// Tous les clients qui ont une position (par pages de 1000)
+async function loadUsersWithPosition(): Promise<UserPos[]> {
+  const sb = createSupabaseAdmin();
+  const PAGE = 1000;
+  const all: UserPos[] = [];
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await sb
+      .from("User")
+      .select("id, latitude, longitude")
+      .not("latitude", "is", null)
+      .not("longitude", "is", null)
+      .order("id", { ascending: true })
+      .range(from, from + PAGE - 1);
+    if (error) throw new Error("Lecture des clients impossible");
+    (data ?? []).forEach((u: UserPos) => all.push(u));
+    if (!data || data.length < PAGE) break;
+  }
+  return all;
+}
+
+// Jetons, éventuellement limités à un groupe de clients
+async function loadTokens(userIds: Set<string> | null): Promise<string[]> {
   const sb = createSupabaseAdmin();
   const PAGE = 1000;
   const all: string[] = [];
 
   for (let from = 0; ; from += PAGE) {
-    let q = sb
+    const { data, error } = await sb
       .from("PushToken")
-      .select("token")
+      .select("token, userId")
       .order("id", { ascending: true })
       .range(from, from + PAGE - 1);
-    if (target === "me") q = q.eq("userId", adminId);
-
-    const { data, error } = await q;
     if (error) throw new Error("Lecture des jetons impossible");
-    (data ?? []).forEach((r: { token: string }) => all.push(r.token));
+    (data ?? []).forEach((r: { token: string; userId: string }) => {
+      if (!userIds || userIds.has(r.userId)) all.push(r.token);
+    });
     if (!data || data.length < PAGE) break;
   }
 
@@ -34,14 +78,105 @@ async function loadTokens(target: Target, adminId: string): Promise<string[]> {
   );
 }
 
-export async function countRecipients(target: Target) {
+// Transforme "pour qui" en liste de jetons + un texte pour l'historique
+async function resolveAudience(
+  audience: Audience,
+  adminId: string,
+  productId?: string,
+): Promise<Resolved> {
+  const sb = createSupabaseAdmin();
+
+  if (audience.kind === "me") {
+    return { tokens: await loadTokens(new Set([adminId])), label: "me" };
+  }
+
+  if (audience.kind === "all") {
+    return { tokens: await loadTokens(null), label: "all" };
+  }
+
+  if (audience.kind === "radius") {
+    const km = Math.round(audience.km);
+    if (!(km >= 1 && km <= 100))
+      return { error: "Rayon invalide (entre 1 et 100 km)." };
+    if (!productId)
+      return {
+        error: "Pour « près de la boutique », colle l'identifiant d'un produit.",
+      };
+
+    const { data: prod } = await sb
+      .from("Product")
+      .select("storeId")
+      .eq("id", productId)
+      .maybeSingle();
+    if (!prod) return { error: "Produit introuvable : vérifie l'identifiant." };
+
+    const { data: store } = await sb
+      .from("Store")
+      .select("latitude, longitude")
+      .eq("id", prod.storeId)
+      .maybeSingle();
+    if (!store || store.latitude == null || store.longitude == null)
+      return { error: "Cette boutique n'a pas de position enregistrée." };
+
+    const users = await loadUsersWithPosition();
+    const ids = new Set(
+      users
+        .filter(
+          (u) =>
+            distanceKm(store.latitude, store.longitude, u.latitude, u.longitude) <= km,
+        )
+        .map((u) => u.id),
+    );
+    return { tokens: await loadTokens(ids), label: `radius:${km}km` };
+  }
+
+  // Toute une ville
+  const { data: cities, error: cityErr } = await sb
+    .from("City")
+    .select("id, name, latitude, longitude")
+    .not("latitude", "is", null)
+    .not("longitude", "is", null);
+  if (cityErr) return { error: "Lecture des villes impossible." };
+
+  const list = (cities ?? []) as CityPos[];
+  const wanted = list.find((c) => c.id === audience.cityId);
+  if (!wanted) return { error: "Ville introuvable ou sans position." };
+
+  const users = await loadUsersWithPosition();
+  const ids = new Set<string>();
+  for (const u of users) {
+    let best: CityPos | null = null;
+    let bestKm = Infinity;
+    for (const c of list) {
+      const d = distanceKm(c.latitude, c.longitude, u.latitude, u.longitude);
+      if (d < bestKm) {
+        bestKm = d;
+        best = c;
+      }
+    }
+    if (best && best.id === wanted.id && bestKm <= MAX_CITY_KM) ids.add(u.id);
+  }
+  return { tokens: await loadTokens(ids), label: `city:${wanted.name}` };
+}
+
+export async function countRecipients(input: {
+  audience: Audience;
+  productId?: string;
+}): Promise<{ count: number } | { error: string }> {
   const adminId = await getAdminUserId();
   if (!adminId) throw new Error("Non autorisé");
-  return (await loadTokens(target === "all" ? "all" : "me", adminId)).length;
+
+  const r = await resolveAudience(
+    input.audience,
+    adminId,
+    input.productId?.trim() || undefined,
+  );
+  if ("error" in r) return { error: r.error };
+  return { count: r.tokens.length };
 }
 
 export async function sendPromo(input: {
-  target: Target;
+  audience: Audience;
   title: string;
   body: string;
   productId?: string;
@@ -55,13 +190,15 @@ export async function sendPromo(input: {
   const title = input.title.trim();
   const body = input.body.trim();
   const productId = input.productId?.trim() || undefined;
-  const target: Target = input.target === "all" ? "all" : "me";
 
   if (!title || !body) return { error: "Le titre et le message sont obligatoires." };
   if (title.length > 60) return { error: "Titre trop long (60 caractères maximum)." };
   if (body.length > 180) return { error: "Message trop long (180 caractères maximum)." };
 
-  const tokens = await loadTokens(target, adminId);
+  const resolved = await resolveAudience(input.audience, adminId, productId);
+  if ("error" in resolved) return { error: resolved.error };
+
+  const { tokens, label } = resolved;
   if (tokens.length === 0)
     return { total: 0, ok: 0, failed: 0, removed: 0, hasImage: false };
 
@@ -83,7 +220,7 @@ export async function sendPromo(input: {
   // Une ligne "campagne" par envoi : sert à compter les clics
   const { data: campaign, error: campErr } = await sb
     .from("NotificationCampaign")
-    .insert({ title, body, productId: productId ?? null, target, sentCount: 0 })
+    .insert({ title, body, productId: productId ?? null, target: label, sentCount: 0 })
     .select("id")
     .single();
   if (campErr || !campaign) return { error: "Impossible de créer la campagne." };
