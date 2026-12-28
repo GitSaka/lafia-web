@@ -238,6 +238,7 @@ export async function sendPromo(input: {
       title,
       body,
       channelId: "promos",
+      priority: "high",
       ...(image ? { richContent: { image } } : {}),
       data: { type: "promo", campaignId, ...(productId ? { productId } : {}) },
     }));
