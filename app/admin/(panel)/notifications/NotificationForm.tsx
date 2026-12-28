@@ -1,7 +1,15 @@
 "use client";
 
-import { useState, useTransition } from "react";
-import { countRecipients, sendPromo, type Audience } from "./actions";
+import { useRef, useState, useTransition } from "react";
+import {
+  countRecipients,
+  listStoreProducts,
+  searchStores,
+  sendPromo,
+  type Audience,
+  type ProductHit,
+  type StoreHit,
+} from "./actions";
 
 type City = { id: string; name: string };
 type Kind = "me" | "all" | "radius" | "city";
@@ -15,10 +23,40 @@ const OPTIONS: { kind: Kind; icon: string; title: string; desc: string }[] = [
   { kind: "all", icon: "🇧🇯", title: "Tout le Bénin", desc: "Tous les téléphones inscrits" },
 ];
 
+// Petite photo (boutique ou produit). Les photos viennent de R2 : on utilise une balise img simple.
+function Thumb({ src, alt, round }: { src: string | null; alt: string; round?: boolean }) {
+  const cls =
+    "h-12 w-12 shrink-0 bg-gray-100 object-cover " + (round ? "rounded-full" : "rounded-lg");
+  if (!src)
+    return (
+      <div className={cls + " flex items-center justify-center text-lg"}>{round ? "🏪" : "📦"}</div>
+    );
+  // eslint-disable-next-line @next/next/no-img-element
+  return <img src={src} alt={alt} className={cls} />;
+}
+
+function Banner({ src }: { src: string }) {
+  // eslint-disable-next-line @next/next/no-img-element
+  return <img src={src} alt="" className="mb-2 h-32 w-full rounded-xl bg-gray-100 object-cover" />;
+}
+
+const fmtDate = (iso: string) =>
+  new Date(iso).toLocaleDateString("fr-FR", { day: "numeric", month: "short" });
+
 export default function NotificationForm({ cities }: { cities: City[] }) {
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
-  const [productId, setProductId] = useState("");
+  const [store, setStore] = useState<StoreHit | null>(null);
+  const [product, setProduct] = useState<ProductHit | null>(null);
+  const [storeQuery, setStoreQuery] = useState("");
+  const [storeResults, setStoreResults] = useState<StoreHit[]>([]);
+  const [productQuery, setProductQuery] = useState("");
+  const [productItems, setProductItems] = useState<ProductHit[]>([]);
+  const [productMore, setProductMore] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reqId = useRef(0);
+  const productId = product?.id ?? "";
   const [kind, setKind] = useState<Kind>("me");
   const [km, setKm] = useState(5);
   const [cityId, setCityId] = useState("");
@@ -30,6 +68,81 @@ export default function NotificationForm({ cities }: { cities: City[] }) {
   const edit = () => {
     setConfirmCount(null);
     setMsg(null);
+  };
+
+  // Attend 0,35 s après la dernière lettre tapée avant de chercher
+  const later = (fn: () => void | Promise<void>) => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(fn, 350);
+  };
+
+  const onStoreQuery = (t: string) => {
+    setStoreQuery(t);
+    edit();
+    const id = ++reqId.current;
+    if (t.trim().length < 2) {
+      if (timer.current) clearTimeout(timer.current);
+      setStoreResults([]);
+      setSearching(false);
+      return;
+    }
+    setSearching(true);
+    later(async () => {
+      try {
+        const r = await searchStores(t);
+        if (id === reqId.current) setStoreResults(r);
+      } catch {
+        if (id === reqId.current) setStoreResults([]);
+      } finally {
+        if (id === reqId.current) setSearching(false);
+      }
+    });
+  };
+
+  const loadProducts = async (storeId: string, q: string) => {
+    const id = ++reqId.current;
+    setSearching(true);
+    try {
+      const r = await listStoreProducts(storeId, q);
+      if (id === reqId.current) {
+        setProductItems(r.items);
+        setProductMore(r.more);
+      }
+    } catch {
+      if (id === reqId.current) {
+        setProductItems([]);
+        setProductMore(false);
+      }
+    } finally {
+      if (id === reqId.current) setSearching(false);
+    }
+  };
+
+  const pickStore = (s: StoreHit) => {
+    setStore(s);
+    setProduct(null);
+    setStoreQuery("");
+    setStoreResults([]);
+    setProductQuery("");
+    setProductItems([]);
+    edit();
+    void loadProducts(s.id, "");
+  };
+
+  const onProductQuery = (t: string) => {
+    setProductQuery(t);
+    if (!store) return;
+    const storeId = store.id;
+    later(() => loadProducts(storeId, t));
+  };
+
+  const clearStore = () => {
+    if (timer.current) clearTimeout(timer.current);
+    setStore(null);
+    setProduct(null);
+    setProductItems([]);
+    setProductQuery("");
+    edit();
   };
 
   const audience = (): Audience => {
@@ -51,7 +164,7 @@ export default function NotificationForm({ cities }: { cities: City[] }) {
     !title.trim() || !body.trim()
       ? "Écris un titre et un message."
       : kind === "radius" && !productId.trim()
-        ? "Colle l'identifiant d'un produit : on s'en sert pour trouver la boutique."
+        ? "Choisis un produit : on s'en sert pour trouver la boutique."
         : kind === "city" && !cityId
           ? "Choisis une ville."
           : null;
@@ -152,15 +265,115 @@ export default function NotificationForm({ cities }: { cities: City[] }) {
                 {kind === "radius" ? "(obligatoire ici)" : "(facultatif)"}
               </span>
             </label>
-            <input
-              value={productId}
-              onChange={(e) => {
-                setProductId(e.target.value);
-                edit();
-              }}
-              className={field}
-              placeholder="Identifiant du produit"
-            />
+
+            {product ? (
+              <div className="flex items-center gap-3 rounded-xl border-2 border-brand bg-gray-50 p-2.5">
+                <Thumb src={product.image} alt={product.title} />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-extrabold">{product.title}</p>
+                  <p className="truncate text-xs text-gray-500">
+                    {store?.name} · {product.price.toLocaleString("fr-FR")} FCFA
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProduct(null);
+                    edit();
+                  }}
+                  className="rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-bold text-gray-700"
+                >
+                  Changer
+                </button>
+              </div>
+            ) : store ? (
+              <div className="space-y-2">
+                <div className="flex items-center gap-3 rounded-xl bg-gray-50 p-2.5">
+                  <Thumb src={store.picture} alt={store.name} round />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-extrabold">{store.name}</p>
+                    <p className="truncate text-xs text-gray-500">{store.phone ?? "Pas de numéro"}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={clearStore}
+                    className="rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-bold text-gray-700"
+                  >
+                    Changer de boutique
+                  </button>
+                </div>
+
+                <input
+                  value={productQuery}
+                  onChange={(e) => onProductQuery(e.target.value)}
+                  className={field}
+                  placeholder="Filtrer par nom de produit (facultatif)"
+                />
+
+                {searching && <p className="text-xs text-gray-500">Recherche…</p>}
+
+                <div className="space-y-1.5">
+                  {productItems.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => {
+                        setProduct(p);
+                        edit();
+                      }}
+                      className="flex w-full items-center gap-3 rounded-xl border border-gray-200 bg-white p-2 text-left transition hover:border-gray-400"
+                    >
+                      <Thumb src={p.image} alt={p.title} />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-bold">{p.title}</p>
+                        <p className="text-xs text-gray-500">
+                          {p.price.toLocaleString("fr-FR")} FCFA · {fmtDate(p.createdAt)}
+                        </p>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+
+                {!searching && productItems.length === 0 && (
+                  <p className="text-xs text-gray-500">Aucun produit disponible trouvé dans cette boutique.</p>
+                )}
+                {productMore && (
+                  <p className="text-xs text-gray-500">
+                    D&apos;autres produits existent : précise le nom pour les voir.
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <input
+                  value={storeQuery}
+                  onChange={(e) => onStoreQuery(e.target.value)}
+                  className={field}
+                  placeholder="Chercher la boutique : son nom ou son numéro"
+                />
+                {searching && <p className="text-xs text-gray-500">Recherche…</p>}
+                <div className="space-y-1.5">
+                  {storeResults.map((st) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => pickStore(st)}
+                      className="flex w-full items-center gap-3 rounded-xl border border-gray-200 bg-white p-2 text-left transition hover:border-gray-400"
+                    >
+                      <Thumb src={st.picture} alt={st.name} round />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-bold">{st.name}</p>
+                        <p className="text-xs text-gray-500">{st.phone ?? "Pas de numéro"}</p>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+                {!searching && storeQuery.trim().length >= 2 && storeResults.length === 0 && (
+                  <p className="text-xs text-gray-500">Aucune boutique trouvée.</p>
+                )}
+              </div>
+            )}
+
             <p className="mt-1 text-xs text-gray-500">
               La photo du produit est ajoutée à la notification, et un clic ouvre ce produit.
             </p>
@@ -314,6 +527,7 @@ export default function NotificationForm({ cities }: { cities: City[] }) {
               <span className="font-bold">Lafia</span>
               <span>maintenant</span>
             </div>
+            {product?.image && <Banner src={product.image} />}
             <p className="break-words text-sm font-extrabold text-gray-900">
               {title.trim() || "Titre de la notification"}
             </p>

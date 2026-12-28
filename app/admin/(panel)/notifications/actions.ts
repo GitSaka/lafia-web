@@ -283,3 +283,118 @@ export async function sendPromo(input: {
 
   return { total: tokens.length, ok, failed, removed, hasImage: !!image };
 }
+
+/* ------------------------------------------------------------------ */
+/* Recherche : d'abord la boutique, ensuite son produit                */
+/* ------------------------------------------------------------------ */
+
+export type StoreHit = {
+  id: string;
+  name: string;
+  phone: string | null;
+  picture: string | null;
+};
+
+export type ProductHit = {
+  id: string;
+  title: string;
+  price: number;
+  image: string | null;
+  createdAt: string;
+};
+
+// Enlève les caractères qui ont un sens spécial dans une recherche
+function cleanText(t: string) {
+  return t.replace(/[%_\\,()*]/g, " ").replace(/\s+/g, " ").trim();
+}
+
+// Boutiques par nom, ou par numéro de téléphone si on tape surtout des chiffres
+export async function searchStores(q: string): Promise<StoreHit[]> {
+  const adminId = await getAdminUserId();
+  if (!adminId) throw new Error("Non autorisé");
+
+  const raw = q.trim();
+  if (raw.length < 2) return [];
+
+  const sb = createSupabaseAdmin();
+  let query = sb
+    .from("Store")
+    .select("id, name, contactPhone, shopPicture")
+    .or("isDeleted.is.null,isDeleted.eq.false")
+    .order("name", { ascending: true })
+    .limit(8);
+
+  const digits = raw.replace(/\D/g, "");
+  const looksLikePhone = /^[\d\s+().-]+$/.test(raw) && digits.length >= 3;
+
+  if (looksLikePhone) {
+    // +229 devant un numéro à 10 chiffres : on l'enlève
+    const d = digits.startsWith("229") && digits.length > 10 ? digits.slice(3) : digits;
+    query = query.ilike("contactPhone", `%${d}%`);
+  } else {
+    const name = cleanText(raw);
+    if (name.length < 2) return [];
+    query = query.ilike("name", `%${name}%`);
+  }
+
+  const { data, error } = await query;
+  if (error) throw new Error("Recherche impossible");
+
+  return (data ?? []).map(
+    (s: { id: string; name: string; contactPhone: string | null; shopPicture: string | null }) => ({
+      id: s.id,
+      name: s.name,
+      phone: s.contactPhone ?? null,
+      picture:
+        typeof s.shopPicture === "string" && s.shopPicture.startsWith("https://")
+          ? s.shopPicture
+          : null,
+    }),
+  );
+}
+
+// Produits disponibles d'une boutique : les plus récents d'abord, filtre par nom possible
+export async function listStoreProducts(
+  storeId: string,
+  q?: string,
+): Promise<{ items: ProductHit[]; more: boolean }> {
+  const adminId = await getAdminUserId();
+  if (!adminId) throw new Error("Non autorisé");
+  if (!storeId) return { items: [], more: false };
+
+  const sb = createSupabaseAdmin();
+  let query = sb
+    .from("Product")
+    .select("id, title, priceFCFA, images, createdAt")
+    .eq("storeId", storeId)
+    .eq("isAvailable", true)
+    .order("createdAt", { ascending: false })
+    .limit(9); // 9 demandés pour savoir s'il y en a plus que 8
+
+  const name = cleanText(q ?? "");
+  if (name.length >= 1) query = query.ilike("title", `%${name}%`);
+
+  const { data, error } = await query;
+  if (error) throw new Error("Lecture des produits impossible");
+
+  const rows = (data ?? []) as {
+    id: string;
+    title: string;
+    priceFCFA: number;
+    images: string[] | null;
+    createdAt: string;
+  }[];
+
+  const items: ProductHit[] = rows.slice(0, 8).map((p) => {
+    const first = p.images?.[0];
+    return {
+      id: p.id,
+      title: p.title,
+      price: p.priceFCFA,
+      image: typeof first === "string" && first.startsWith("https://") ? first : null,
+      createdAt: p.createdAt,
+    };
+  });
+
+  return { items, more: rows.length > 8 };
+}
