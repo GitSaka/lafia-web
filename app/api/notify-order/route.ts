@@ -11,6 +11,8 @@ type OrderRow = {
   type: string;
   product: {
     title: string;
+        images: string[] | null;
+    videoThumbnailUrl: string | null;
     store: { name: string; userId: string } | null;
   } | null;
 };
@@ -97,7 +99,7 @@ export async function POST(req: Request) {
   const { data } = await sb
     .from("Order")
     .select(
-      "id, buyerId, status, type, product:Product(title, store:Store(name, userId))",
+      "id, buyerId, status, type, product:Product(title, images, videoThumbnailUrl, store:Store(name, userId))",
     )
     .eq("id", orderId)
     .maybeSingle();
@@ -140,14 +142,20 @@ export async function POST(req: Request) {
     ),
   );
   if (tokens.length === 0) return json({ ok: true, sent: 0, noDevice: true });
+  const image =
+    order.product?.images?.find((u) => /^https:\/\//.test(u)) ??
+    (order.product?.videoThumbnailUrl?.startsWith("https://")
+      ? order.product.videoThumbnailUrl
+      : null);
 
   const messages = tokens.map((to) => ({
     to,
     title: message.title,
     body: message.body,
-    channelId: "promos",
+    channelId: "messages",
     sound: "default",
     priority: "high",
+    ...(image ? { richContent: { image } } : {}),
     data: { type: "order", orderId },
   }));
 
