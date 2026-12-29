@@ -47,6 +47,9 @@ async function Gate({ children }: { children: React.ReactNode }) {
             <Link href="/admin/active" className="text-brand">
             Actifs
           </Link>
+            <Link href="/admin/zems" className="text-brand">
+            Zems
+          </Link>
           
         </nav>
         <form action={logoutAction}>
