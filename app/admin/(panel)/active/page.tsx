@@ -1,4 +1,5 @@
 import { createSupabaseAdmin } from "@/lib/supabase-server";
+import { connection } from "next/server";
 
 type SeenUser = {
   id: string;
@@ -97,6 +98,7 @@ function Card({
 }
 
 export default async function ActiveUsersPage() {
+  await connection();
   const s = await loadStats();
 
   return (
